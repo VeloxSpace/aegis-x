@@ -2,7 +2,7 @@
 export LANG=en_US.UTF-8
 set -uo pipefail
 red='\033[0;31m'; green='\033[0;32m'; yellow='\033[0;33m'; cyan='\033[0;36m'; blue='\033[0;94m'; purple='\033[1;35m'; plain='\033[0m'
-ax_VERSION="1.1.11"
+ax_VERSION="1.1.12"
 SCRIPT_URL="https://raw.githubusercontent.com/VeloxSpace/aegis-x/main/ax.sh"
 WORK_DIR="/etc/aegis-x"
 BIN_XRAY="/usr/local/bin/aegis-xray"
@@ -90,21 +90,6 @@ manage_port() {
     fi
 }
 
-# 仅清理旧版残留跳跃规则：1.1.11 起不再新建跳跃（mport 是 Hy2 专用，VLESS 链接不认）
-manage_hop_redirect() {
-    local act="$1" main_p="$2" range="$3"
-    [[ -z "$main_p" || -z "$range" || "$range" != *-* ]] && return 0
-    local a="${range%-*}" b="${range#*-}"
-    if [[ "$act" == "open" ]]; then
-        iptables -t nat -C PREROUTING -p udp --dport "$a:$b" -j REDIRECT --to-ports "$main_p" 2>/dev/null \
-            || iptables -t nat -A PREROUTING -p udp --dport "$a:$b" -j REDIRECT --to-ports "$main_p" 2>/dev/null || true
-        ip6tables -t nat -C PREROUTING -p udp --dport "$a:$b" -j REDIRECT --to-ports "$main_p" 2>/dev/null \
-            || ip6tables -t nat -A PREROUTING -p udp --dport "$a:$b" -j REDIRECT --to-ports "$main_p" 2>/dev/null || true
-    else
-        iptables -t nat -D PREROUTING -p udp --dport "$a:$b" -j REDIRECT --to-ports "$main_p" 2>/dev/null || true
-        ip6tables -t nat -D PREROUTING -p udp --dport "$a:$b" -j REDIRECT --to-ports "$main_p" 2>/dev/null || true
-    fi
-}
 
 install_xray() {
     local arch="64"; [[ "$(uname -m)" =~ aarch64|arm64 ]] && arch="arm64-v8a"
@@ -316,12 +301,12 @@ maybe_qr() {
 
 deploy_xhttp() {
     local old_p="" old_udp="" f_dom="" f_addr="www.visa.com.hk"
-    local old_hop="" old_sub_port="" old_sub_token=""
+    local old_sub_port="" old_sub_token=""
     # shellcheck disable=SC1090
     [[ -f "$META_FILE" ]] && source "$META_FILE" \
         && old_p="${PORT:-}" && old_udp="${UDP_PORT:-}" \
         && f_dom="${ARGO_FIXED_DOMAIN:-}" && f_addr="${CF_ADDR_FIXED:-www.visa.com.hk}" \
-        && old_hop="${HOP_RANGE:-}" && old_sub_port="${SUB_PORT:-}" && old_sub_token="${SUB_TOKEN:-}"
+        && old_sub_port="${SUB_PORT:-}" && old_sub_token="${SUB_TOKEN:-}"
 
     if systemctl is-active --quiet aegis-xray && [[ -n "${old_p}${old_udp}" ]]; then
         read -rp "⚠️ 节点已在运行，确认重置配置？[y/N]: " rc
@@ -460,7 +445,6 @@ EOF
     # 清理旧规则
     [[ -n "$old_p" && "$old_p" != "${port:-}" ]] && manage_port close "$old_p" tcp
     [[ -n "$old_udp" ]] && manage_port close "$old_udp" udp
-    [[ -n "$old_hop" && -n "$old_udp" ]] && manage_hop_redirect close "$old_udp" "$old_hop" && manage_port close "$old_hop" udp
 
     [[ -n "${port:-}" ]] && manage_port open "$port" tcp
     [[ -n "${udp_port:-}" ]] && manage_port open "$udp_port" udp
@@ -703,7 +687,6 @@ nuke_all() {
         source "$META_FILE"
         manage_port close "${PORT:-}" tcp
         manage_port close "${UDP_PORT:-}" udp
-        [[ -n "${HOP_RANGE:-}" && -n "${UDP_PORT:-}" ]] && manage_hop_redirect close "$UDP_PORT" "$HOP_RANGE" && manage_port close "$HOP_RANGE" udp
         stop_sub_server "${SUB_PORT:-}"
     fi
     for s in aegis-xray aegis-argo aegis-argo-temp aegis-argo-fixed aegis-sub; do
