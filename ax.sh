@@ -2,7 +2,7 @@
 export LANG=en_US.UTF-8
 set -uo pipefail
 red='\033[0;31m'; green='\033[0;32m'; yellow='\033[0;33m'; cyan='\033[0;36m'; blue='\033[0;94m'; purple='\033[1;35m'; plain='\033[0m'
-ax_VERSION="1.1.10"
+ax_VERSION="1.1.11"
 SCRIPT_URL="https://raw.githubusercontent.com/VeloxSpace/aegis-x/main/ax.sh"
 WORK_DIR="/etc/aegis-x"
 BIN_XRAY="/usr/local/bin/aegis-xray"
@@ -90,7 +90,7 @@ manage_port() {
     fi
 }
 
-# UDP 端口跳跃：范围 REDIRECT 到主端口
+# 仅清理旧版残留跳跃规则：1.1.11 起不再新建跳跃（mport 是 Hy2 专用，VLESS 链接不认）
 manage_hop_redirect() {
     local act="$1" main_p="$2" range="$3"
     [[ -z "$main_p" || -z "$range" || "$range" != *-* ]] && return 0
@@ -260,7 +260,7 @@ refresh_sub_file() {
     [[ -f "$META_FILE" ]] || return 0
     # shellcheck disable=SC1090
     source "$META_FILE"
-    local ip pe hop_q sni_host fa
+    local ip pe sni_host fa
     ip=$(curl -fsSL4 -m 3 icanhazip.com 2>/dev/null || curl -fsSL4 -m 3 ip.sb 2>/dev/null || echo "YOUR_IP")
     pe="${XHTTP_PATH//\//%2F}"
     : > "$SUB_FILE"
@@ -268,10 +268,9 @@ refresh_sub_file() {
         echo "vless://${UUID}@${ip}:${PORT}?encryption=${ENC_KEY}&flow=xtls-rprx-vision&security=none&type=xhttp&path=${pe}&mode=auto#vless-xhttp-tcp" >> "$SUB_FILE"
     fi
     if [[ "${ENABLE_UDP:-0}" == "1" && -n "${UDP_PORT:-}" ]]; then
-        hop_q=""; [[ -n "${HOP_RANGE:-}" ]] && hop_q="&mport=${HOP_RANGE}"
         sni_host="${UDP_SNI:-aegis-x.local}"
         insecure_q=""; [[ "${ALLOW_INSECURE:-1}" == "1" ]] && insecure_q="&allowInsecure=1"
-        echo "vless://${UUID}@${ip}:${UDP_PORT}?encryption=${ENC_KEY}&security=tls&sni=${sni_host}&fp=chrome&alpn=h3&type=xhttp&path=${pe}&mode=stream-one&fm=%7B%22quicParams%22%3A%7B%22congestion%22%3A%22force-brutal%22%2C%22brutalUp%22%3A%22100%20mbps%22%7D%7D${insecure_q}${hop_q}#vless-xhttp-udp" >> "$SUB_FILE"
+        echo "vless://${UUID}@${ip}:${UDP_PORT}?encryption=${ENC_KEY}&security=tls&sni=${sni_host}&fp=chrome&alpn=h3&type=xhttp&path=${pe}&mode=stream-one&fm=%7B%22quicParams%22%3A%7B%22congestion%22%3A%22force-brutal%22%2C%22brutalUp%22%3A%22100%20mbps%22%7D%7D${insecure_q}#vless-xhttp-udp" >> "$SUB_FILE"
     fi
     if systemctl is-active --quiet aegis-argo-fixed && [[ -n "${ARGO_FIXED_DOMAIN:-}" ]]; then
         fa="${CF_ADDR_FIXED:-www.visa.com.hk}"
@@ -331,16 +330,19 @@ deploy_xhttp() {
 
     echo -e "\n${cyan}选择部署模式:${plain}"
     echo -e "  ${cyan}1.${plain} 仅 TCP（直连 XHTTP）"
-    echo -e "  ${cyan}2.${plain} 仅 UDP（H3 + TLS + 端口跳跃）"
+    echo -e "  ${cyan}2.${plain} 仅 UDP（H3 + TLS）"
     echo -e "  ${cyan}3.${plain} TCP + UDP 都开"
     echo -e "  ${cyan}0.${plain} 返回主菜单"
-    read -rp "👉 请选择 [0-3，回车=1]: " mode; mode="${mode:-1}"
-    mode="${mode//[[:space:]]/}"
+    while true; do
+        read -rp "👉 请选择 [0-3，回车=1]: " mode; mode="${mode:-1}"
+        mode="${mode//[[:space:]]/}"
+        [[ "$mode" =~ ^[0123]$ ]] && break
+        echo -e "${red}❌ 输入无效，请输入 0-3！${plain}"
+    done
     if [[ "$mode" == "0" ]]; then
         echo -e "${yellow}已取消部署，返回主菜单。${plain}"
         return 0
     fi
-    [[ "$mode" =~ ^[123]$ ]] || mode=1
 
     local enable_tcp=0 enable_udp=0
     case "$mode" in
@@ -352,7 +354,7 @@ deploy_xhttp() {
     ensure_bbr
     [[ ! -x "$BIN_XRAY" ]] && { install_xray || return 1; }
 
-    local port="" udp_port="" hop_range="" uuid path keys dec enc
+    local port="" udp_port="" uuid path keys dec enc
     local UDP_SNI_VAL="" CERT_MODE_VAL="acme" ALLOW_INSECURE_VAL="0"
     uuid=$("$BIN_XRAY" uuid)
     path="/$(tr -d '-' <<<"$uuid" | cut -c1-16)"
@@ -367,29 +369,14 @@ deploy_xhttp() {
     if [[ "$enable_udp" -eq 1 ]]; then
         echo -e "${cyan}UDP/H3 端口建议 443（更像正常 HTTPS），也可高位。${plain}"
         udp_port=$(pick_port "UDP 监听端口" "$old_udp" 1)
-        read -rp "👉 端口跳跃范围 [回车=默认约1000端口 / 如 40000-40999 / 0=关闭]: " hop_in
-        hop_in="${hop_in//[[:space:]]/}"
-        if [[ "$hop_in" == "0" ]]; then
-            hop_range=""
-        elif [[ "$hop_in" =~ ^[0-9]+-[0-9]+$ ]]; then
-            local ha="${hop_in%-*}" hb="${hop_in#*-}"
-            if (( hb > ha && (hb - ha) <= 5000 && ha >= 1024 && hb <= 65535 )); then
-                hop_range="$hop_in"
-            else
-                echo -e "${yellow}⚠️ 范围无效或过宽，改用默认${plain}"
-                hop_in=""
-            fi
-        fi
-        if [[ -z "${hop_in:-}" ]]; then
-            local start=$((udp_port)) end=$((udp_port + 999))
-            if (( end > 65535 )); then end=65535; start=$((end - 999)); fi
-            (( start < 1024 )) && start=1024
-            hop_range="${start}-${end}"
-        fi
         echo -e "\n${cyan}UDP TLS 证书（H3 必须真证书，自签不通）:${plain}"
-        echo -e "  ${cyan}1.${plain} sslip.io + Let's Encrypt 真证书（推荐，无需改 DNS）"
+        echo -e "  ${cyan}1.${plain} sslip.io + Let's Encrypt 真证书（推荐，无需改 DNS，回车默认）"
         echo -e "  ${cyan}2.${plain} 自有域名 + Let's Encrypt（需域名已解析到本机）"
-        read -rp "👉 请选择 [1-2，回车=1]: " cm; cm="${cm:-1}"; cm="${cm//[[:space:]]/}"
+        while true; do
+            read -rp "👉 请选择 [1-2，回车=1]: " cm; cm="${cm:-1}"; cm="${cm//[[:space:]]/}"
+            [[ "$cm" =~ ^[12]$ ]] && break
+            echo -e "${red}❌ 输入无效，请输入 1 或 2！${plain}"
+        done
         local pub_ip cert_ok=0
         pub_ip=$(curl -fsSL4 -m 3 icanhazip.com 2>/dev/null || curl -fsSL4 -m 3 ip.sb 2>/dev/null || true)
         case "$cm" in
@@ -476,14 +463,7 @@ EOF
     [[ -n "$old_hop" && -n "$old_udp" ]] && manage_hop_redirect close "$old_udp" "$old_hop" && manage_port close "$old_hop" udp
 
     [[ -n "${port:-}" ]] && manage_port open "$port" tcp
-    if [[ -n "${udp_port:-}" ]]; then
-        manage_port open "$udp_port" udp
-        if [[ -n "$hop_range" ]]; then
-            manage_port open "$hop_range" udp
-            manage_hop_redirect open "$udp_port" "$hop_range"
-            echo -e "${green}✅ 端口跳跃: ${hop_range} → UDP ${udp_port}${plain}"
-        fi
-    fi
+    [[ -n "${udp_port:-}" ]] && manage_port open "$udp_port" udp
 
     local sub_port="${old_sub_port:-}" sub_token="${old_sub_token:-}"
     [[ -z "$sub_token" ]] && sub_token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -501,7 +481,6 @@ ENC_KEY="${enc}"
 DEC_KEY="${dec}"
 ENABLE_TCP="${enable_tcp}"
 ENABLE_UDP="${enable_udp}"
-HOP_RANGE="${hop_range:-}"
 UDP_SNI="${UDP_SNI_VAL:-aegis-x.local}"
 CERT_MODE="${CERT_MODE_VAL:-acme}"
 ALLOW_INSECURE="${ALLOW_INSECURE_VAL:-1}"
@@ -524,7 +503,7 @@ EOF
     fi
 
     [[ "$enable_tcp" -eq 1 ]] && echo -e "   TCP: ${cyan}${port}${plain}"
-    [[ "$enable_udp" -eq 1 ]] && echo -e "   UDP: ${cyan}${udp_port}${plain}${hop_range:+  跳跃 ${hop_range}}"
+    [[ "$enable_udp" -eq 1 ]] && echo -e "   UDP: ${cyan}${udp_port}${plain}"
     print_links
 }
 
@@ -621,7 +600,7 @@ print_links() {
     # shellcheck disable=SC1090
     source "$META_FILE"
     refresh_sub_file
-    local ip pe hop_q sni_host fa dl ul fl
+    local ip pe sni_host fa dl ul fl
     ip=$(curl -fsSL4 -m 3 icanhazip.com 2>/dev/null || curl -fsSL4 -m 3 ip.sb 2>/dev/null || echo "YOUR_IP")
     pe="${XHTTP_PATH//\//%2F}"
 
@@ -634,11 +613,10 @@ print_links() {
     fi
 
     if [[ "${ENABLE_UDP:-0}" == "1" && -n "${UDP_PORT:-}" ]]; then
-        hop_q=""; [[ -n "${HOP_RANGE:-}" ]] && hop_q="&mport=${HOP_RANGE}"
         sni_host="${UDP_SNI:-aegis-x.local}"
         insecure_q=""; [[ "${ALLOW_INSECURE:-1}" == "1" ]] && insecure_q="&allowInsecure=1"
-        ul="vless://${UUID}@${ip}:${UDP_PORT}?encryption=${ENC_KEY}&security=tls&sni=${sni_host}&fp=chrome&alpn=h3&type=xhttp&path=${pe}&mode=stream-one&fm=%7B%22quicParams%22%3A%7B%22congestion%22%3A%22force-brutal%22%2C%22brutalUp%22%3A%22100%20mbps%22%7D%7D${insecure_q}${hop_q}#vless-xhttp-udp"
-        echo -e "\n${purple}【 UDP H3 | 端口: ${UDP_PORT}${HOP_RANGE:+ | 跳跃: ${HOP_RANGE}} | 证书: ${CERT_MODE:-acme} 】${plain}\n${yellow}${ul}${plain}\n"
+        ul="vless://${UUID}@${ip}:${UDP_PORT}?encryption=${ENC_KEY}&security=tls&sni=${sni_host}&fp=chrome&alpn=h3&type=xhttp&path=${pe}&mode=stream-one&fm=%7B%22quicParams%22%3A%7B%22congestion%22%3A%22force-brutal%22%2C%22brutalUp%22%3A%22100%20mbps%22%7D%7D${insecure_q}#vless-xhttp-udp"
+        echo -e "\n${purple}【 UDP H3 | 端口: ${UDP_PORT} | 证书: ${CERT_MODE:-acme} 】${plain}\n${yellow}${ul}${plain}\n"
         echo -e "${yellow}   SNI=${sni_host} · mode=stream-one · force-brutal · 无 Vision${insecure_q:+ · allowInsecure}${plain}"
         maybe_qr "$ul"
     fi
