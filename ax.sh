@@ -139,7 +139,7 @@ issue_acme() {
     fi
     echo -e "${yellow}>>> 正在为 ${domain} 申请 Let's Encrypt 证书（standalone）...${plain}"
     "$HOME/.acme.sh/acme.sh" --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
-    if ! "$HOME/.acme.sh/acme.sh" --issue -d "$domain" --standalone --keylength ec-256 --force; then
+    if ! "$HOME/.acme.sh/acme.sh" --issue -d "$domain" --standalone --keylength ec-384 --force; then
         # 再试 RSA
         "$HOME/.acme.sh/acme.sh" --issue -d "$domain" --standalone --force || {
             echo -e "${red}❌ 证书申请失败${plain}"
