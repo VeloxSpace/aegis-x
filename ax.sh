@@ -749,7 +749,7 @@ while true; do
     echo -e "        🚀 Aegis-X (ax) 终极控制枢纽 V${ax_VERSION} 🚀        "
     echo -e "${cyan}======================================================================${plain}"
     echo -e "   👨‍💻 作者GitHub项目 : ${blue}github.com/VeloxSpace/aegis-x${plain}"
-    echo -e "   📝 作者Velox博客  : ${blue}222382.xyz${plain}"
+    echo -e "   📝 作者Velo.x博客 : ${blue}222382.xyz${plain}"
     echo -e "   ✈️ 作者Telegram   : ${blue}@Velox95${plain}"
     echo -e "   ⚡ 脚本状态: ${update_tip:-${yellow}检测中...${plain}}"
     echo -e "   ⚡ 内核状态: ${xray_tip:-${yellow}检测中...${plain}}"
